@@ -49,6 +49,8 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.Instant
 import java.time.ZoneOffset
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
@@ -106,6 +108,16 @@ private data class ActivityBlock(
     val subactivities: List<String> = emptyList(),
 )
 
+private data class RunningActivity(
+    val id: Long,
+    val title: String,
+    val startedAtMillis: Long,
+    val startDate: LocalDate,
+    val startMinute: Int,
+    val color: String,
+    val subactivities: List<String> = emptyList(),
+)
+
 class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -133,6 +145,19 @@ private fun PlannerApp() {
     var currentMinute by remember {
         mutableIntStateOf(LocalTime.now().let { it.hour * 60 + it.minute })
     }
+    var runningActivity by remember { mutableStateOf(loadRunningActivity(context)) }
+    var timerNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    val runningPreview = runningActivity?.takeIf { it.startDate == selectedDate }?.let { active ->
+        val previewEnd = minuteOnDate(active.startDate, timerNowMillis)
+            .coerceIn(active.startMinute + 1, active.startMinute + 1440)
+        ActivityBlock(
+            active.id, active.title, active.startMinute, previewEnd, active.color, active.subactivities,
+        )
+    }
+    val dayEntries = (activities.toList() + listOfNotNull(runningPreview))
+        .distinctBy { it.id }
+        .sortedBy { it.start }
 
     fun editAt(minute: Int) {
         val found = activities.firstOrNull { contains(it, minute) }
@@ -148,8 +173,13 @@ private fun PlannerApp() {
     }
 
     fun addActivity() {
-        // Always open a fresh activity editor, never edit an existing block.
-        val start = nextFreeMinute(activities)
+        // For today's plan, default the manual editor to the current time.
+        // The live timer captures the exact moment its Start timer button is pressed.
+        val start = if (selectedDate == LocalDate.now()) {
+            LocalTime.now().let { it.hour * 60 + it.minute }
+        } else {
+            nextFreeMinute(activities)
+        }
         selected = null
         suggestedStart = start
         suggestedEnd = min(start + 60, 1440)
@@ -162,7 +192,51 @@ private fun PlannerApp() {
         saveActivities(context, selectedDate, updated)
     }
 
-    val planned = activities.sumOf { it.end - it.start }.coerceIn(0, 1440)
+    fun startLiveActivity(title: String, color: String, subactivities: List<String>) {
+        if (runningActivity != null) return
+        val startedAt = System.currentTimeMillis()
+        val localStart = Instant.ofEpochMilli(startedAt).atZone(ZoneId.systemDefault())
+        val active = RunningActivity(
+            id = startedAt,
+            title = title,
+            startedAtMillis = startedAt,
+            startDate = localStart.toLocalDate(),
+            startMinute = localStart.hour * 60 + localStart.minute,
+            color = color,
+            subactivities = subactivities,
+        )
+        saveRunningActivity(context, active)
+        runningActivity = active
+        timerNowMillis = startedAt
+        editorOpen = false
+    }
+
+    fun endLiveActivity() {
+        val active = runningActivity ?: return
+        val endedAtMillis = System.currentTimeMillis()
+        val endMinute = minuteOnDate(active.startDate, endedAtMillis)
+            .coerceIn(active.startMinute + 1, active.startMinute + 1440)
+        val completed = ActivityBlock(
+            id = active.id,
+            title = active.title,
+            start = active.startMinute,
+            end = endMinute,
+            color = active.color,
+            subactivities = active.subactivities,
+        )
+        val updated = (loadActivities(context, active.startDate) + completed)
+            .distinctBy { it.id }
+            .sortedBy { it.start }
+        saveActivities(context, active.startDate, updated)
+        if (selectedDate == active.startDate) {
+            activities.clear()
+            activities.addAll(updated)
+        }
+        saveRunningActivity(context, null)
+        runningActivity = null
+    }
+
+    val planned = dayEntries.sumOf { it.end - it.start }.coerceIn(0, 1440)
     val free = 1440 - planned
     val today = LocalDate.now()
     val yesterday = today.minusDays(1)
@@ -190,6 +264,13 @@ private fun PlannerApp() {
                 currentMinute = now.hour * 60 + now.minute
                 delay(1_000L)
             }
+        }
+    }
+
+    LaunchedEffect(runningActivity?.id) {
+        while (runningActivity != null) {
+            timerNowMillis = System.currentTimeMillis()
+            delay(1_000L)
         }
     }
 
@@ -246,7 +327,7 @@ private fun PlannerApp() {
                     contentAlignment = Alignment.Center,
                 ) {
                     DayDial(
-                        activities = activities,
+                        activities = dayEntries,
                         showCurrentTime = isToday,
                         currentMinute = currentMinute,
                         onTap = ::editAt,
@@ -286,7 +367,16 @@ private fun PlannerApp() {
                     Box(Modifier.width(1.dp).height(30.dp).background(RingTrack))
                     Metric("FREE TIME", duration(free), TextPrimary)
                     Box(Modifier.width(1.dp).height(30.dp).background(RingTrack))
-                    Metric("ACTIVITIES", activities.size.toString(), TextPrimary)
+                    Metric("ACTIVITIES", dayEntries.size.toString(), TextPrimary)
+                }
+
+                if (runningActivity != null) {
+                    Spacer(Modifier.height(14.dp))
+                    RunningActivityCard(
+                        activity = runningActivity!!,
+                        nowMillis = timerNowMillis,
+                        onStop = ::endLiveActivity,
+                    )
                 }
 
                 Spacer(Modifier.height(25.dp))
@@ -302,7 +392,7 @@ private fun PlannerApp() {
                 }
                 Spacer(Modifier.height(10.dp))
 
-                if (activities.isEmpty()) {
+                if (dayEntries.isEmpty()) {
                     Column(
                         Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(SurfaceDark).padding(vertical = 22.dp, horizontal = 18.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -313,8 +403,13 @@ private fun PlannerApp() {
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        activities.sortedBy { it.start }.forEach { block ->
-                            ActivityRow(block) { editAt(block.start) }
+                        dayEntries.forEach { block ->
+                            val isRunning = runningActivity?.id == block.id
+                            ActivityRow(
+                                block = block,
+                                onClick = { if (!isRunning) editAt(block.start) },
+                                isRunning = isRunning,
+                            )
                         }
                     }
                 }
@@ -352,7 +447,10 @@ private fun PlannerApp() {
             existing = selected,
             initialStart = suggestedStart,
             initialEnd = suggestedEnd,
-            allActivities = activities.toList(),
+            allActivities = dayEntries,
+            onStartTimer = if (isToday && runningActivity == null) {
+                { title, color, subs -> startLiveActivity(title, color, subs) }
+            } else null,
             onDismiss = { editorOpen = false },
             onSave = { updated ->
                 val next = activities.toMutableList()
@@ -378,7 +476,56 @@ private fun Metric(label: String, value: String, color: Color) {
 }
 
 @Composable
-private fun ActivityRow(block: ActivityBlock, onClick: () -> Unit) {
+private fun RunningActivityCard(
+    activity: RunningActivity,
+    nowMillis: Long,
+    onStop: () -> Unit,
+) {
+    val activityColor = parseColor(activity.color)
+    val elapsed = elapsedClock(activity.startedAtMillis, nowMillis)
+    val shape = RoundedCornerShape(16.dp)
+
+    Column(
+        Modifier.fillMaxWidth()
+            .clip(shape)
+            .background(SurfaceDark)
+            .border(1.dp, activityColor.copy(alpha = 0.72f), shape)
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("NOW TRACKING", color = activityColor, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+                Text(activity.title, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    "STARTED ${activity.startDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))} · ${timeLabel(activity.startMinute)}",
+                    color = TextMuted,
+                    fontSize = 10.sp,
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(elapsed, color = TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Medium)
+                Text("ELAPSED", color = TextMuted, fontSize = 9.sp, letterSpacing = 1.sp)
+            }
+        }
+        Button(
+            onClick = onStop,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(11.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = activityColor),
+        ) {
+            Text("END ACTIVITY", color = readableTextColor(activityColor), fontWeight = FontWeight.Bold, letterSpacing = 0.7.sp)
+        }
+    }
+}
+
+@Composable
+private fun ActivityRow(block: ActivityBlock, onClick: () -> Unit, isRunning: Boolean = false) {
     val color = parseColor(block.color)
     val foreground = readableTextColor(color)
     val badgeBackground = if (foreground == Color.White) {
@@ -418,7 +565,7 @@ private fun ActivityRow(block: ActivityBlock, onClick: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                duration(block.end - block.start),
+                if (isRunning) "LIVE" else duration(block.end - block.start),
                 color = foreground,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
@@ -617,7 +764,10 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.activityArc(
 @Composable
 private fun ActivityEditor(
     existing: ActivityBlock?, initialStart: Int, initialEnd: Int, allActivities: List<ActivityBlock>,
-    onDismiss: () -> Unit, onSave: (ActivityBlock) -> Unit, onDelete: (Long) -> Unit,
+    onDismiss: () -> Unit,
+    onSave: (ActivityBlock) -> Unit,
+    onDelete: (Long) -> Unit,
+    onStartTimer: ((String, String, List<String>) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     var title by remember(existing?.id, initialStart) { mutableStateOf(existing?.title.orEmpty()) }
@@ -676,6 +826,15 @@ private fun ActivityEditor(
                     TimeButton("END", timeLabel(end), Modifier.weight(1f)) { pickTime(false) }
                 }
 
+                if (existing == null && onStartTimer != null) {
+                    Text(
+                        "START A TIMER TO RECORD THE REAL START AND END TIMES.",
+                        color = TextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        letterSpacing = 0.4.sp,
+                    )
+                }
                 Text("COLOR", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Palette.chunked(7).forEach { rowColors ->
@@ -728,17 +887,57 @@ private fun ActivityEditor(
             }
         },
         confirmButton = {
-            Button(onClick = {
-                val clean = title.trim()
-                when {
-                    clean.isEmpty() -> error = "Give this activity a name."
-                    end <= start -> error = "The end time must be after the start time."
-                    end - start > 1440 -> error = "An activity can last up to 24 hours."
-                    allActivities.any { it.id != existing?.id && overlaps(start, end, it) } -> error = "That time overlaps another activity."
-                    else -> onSave(ActivityBlock(existing?.id ?: System.currentTimeMillis(), clean, start, end, colorHex(selectedColor), subactivities.map { it.trim() }.filter { it.isNotEmpty() }))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (existing == null && onStartTimer != null) {
+                    OutlinedButton(
+                        onClick = {
+                            val clean = title.trim()
+                            if (clean.isEmpty()) {
+                                error = "Give this activity a name."
+                            } else {
+                                onStartTimer(
+                                    clean,
+                                    colorHex(selectedColor),
+                                    subactivities.map { it.trim() }.filter { it.isNotEmpty() },
+                                )
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
+                    ) {
+                        Text("Start timer", maxLines = 1)
+                    }
                 }
-            }, shape = RoundedCornerShape(12.dp), colors = ButtonDefaults.buttonColors(containerColor = Accent)) {
-                Text("Save", color = Color(0xFF17131F), fontWeight = FontWeight.SemiBold)
+                Button(
+                    onClick = {
+                        val clean = title.trim()
+                        when {
+                            clean.isEmpty() -> error = "Give this activity a name."
+                            end <= start -> error = "The end time must be after the start time."
+                            end - start > 1440 -> error = "An activity can last up to 24 hours."
+                            allActivities.any { it.id != existing?.id && overlaps(start, end, it) } -> error = "That time overlaps another activity."
+                            else -> onSave(
+                                ActivityBlock(
+                                    existing?.id ?: System.currentTimeMillis(),
+                                    clean,
+                                    start,
+                                    end,
+                                    colorHex(selectedColor),
+                                    subactivities.map { it.trim() }.filter { it.isNotEmpty() },
+                                )
+                            )
+                        }
+                    },
+                    modifier = if (existing == null && onStartTimer != null) Modifier.weight(1f) else Modifier,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                ) {
+                    Text("Save", color = Color(0xFF17131F), fontWeight = FontWeight.SemiBold)
+                }
             }
         },
         dismissButton = {
@@ -847,6 +1046,20 @@ private fun TimeButton(label: String, value: String, modifier: Modifier = Modifi
     }
 }
 
+private fun minuteOnDate(startDate: LocalDate, timestampMillis: Long): Int {
+    val localTime = Instant.ofEpochMilli(timestampMillis).atZone(ZoneId.systemDefault())
+    val dayOffset = ChronoUnit.DAYS.between(startDate, localTime.toLocalDate()).toInt().coerceAtLeast(0)
+    return dayOffset * 1440 + localTime.hour * 60 + localTime.minute
+}
+
+private fun elapsedClock(startedAtMillis: Long, nowMillis: Long): String {
+    val elapsedSeconds = ((nowMillis - startedAtMillis) / 1_000L).coerceAtLeast(0L)
+    val hours = elapsedSeconds / 3_600L
+    val minutes = (elapsedSeconds % 3_600L) / 60L
+    val seconds = elapsedSeconds % 60L
+    return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
+}
+
 private fun nextFreeMinute(items: List<ActivityBlock>): Int {
     // For an unassigned new activity, begin with midnight and find the first free hour.
     for (offset in 0 until 24) {
@@ -878,6 +1091,59 @@ private fun parseColor(value: String): Color = try {
     if (legacyIndex in Palette.indices) Palette[legacyIndex] else parsed
 } catch (_: Exception) {
     Palette.first()
+}
+
+private fun loadRunningActivity(context: Context): RunningActivity? {
+    val preferences = context.getSharedPreferences("twenty_four_hours", Context.MODE_PRIVATE)
+    val raw = preferences.getString("running_activity", null) ?: return null
+    return try {
+        val item = JSONObject(raw)
+        val subArray = item.optJSONArray("subactivities")
+        val subs = buildList {
+            if (subArray != null) {
+                for (i in 0 until subArray.length()) {
+                    val value = subArray.optString(i).trim()
+                    if (value.isNotEmpty()) add(value)
+                }
+            }
+        }
+        RunningActivity(
+            id = item.optLong("id", 0L),
+            title = item.optString("title", ""),
+            startedAtMillis = item.optLong("startedAtMillis", 0L),
+            startDate = LocalDate.parse(item.optString("startDate")),
+            startMinute = item.optInt("startMinute", -1),
+            color = item.optString("color", colorHex(Palette.first())),
+            subactivities = subs,
+        ).takeIf {
+            it.title.isNotBlank() &&
+                it.startedAtMillis > 0L &&
+                it.startMinute in 0..1439
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun saveRunningActivity(context: Context, activity: RunningActivity?) {
+    val preferences = context.getSharedPreferences("twenty_four_hours", Context.MODE_PRIVATE)
+    if (activity == null) {
+        preferences.edit().remove("running_activity").apply()
+        return
+    }
+
+    val subJson = JSONArray()
+    activity.subactivities.forEach { subJson.put(it) }
+    val json = JSONObject()
+        .put("id", activity.id)
+        .put("title", activity.title)
+        .put("startedAtMillis", activity.startedAtMillis)
+        .put("startDate", activity.startDate.toString())
+        .put("startMinute", activity.startMinute)
+        .put("color", activity.color)
+        .put("subactivities", subJson)
+
+    preferences.edit().putString("running_activity", json.toString()).apply()
 }
 
 private fun loadActivities(context: Context, date: LocalDate): List<ActivityBlock> {
