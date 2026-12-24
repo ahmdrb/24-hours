@@ -1,4 +1,4 @@
-# Soluna
+# 24h
 
 A deliberately simple Android daily planner built around one circular 24-hour clock.
 
@@ -28,7 +28,7 @@ To build locally, use Android Studio with JDK 17+, Android SDK Platform 36, and 
 
 ## Project details
 
-- App label: **Soluna**
+- App label: **24h**
 - Application ID: `com.twentyfourhours.app`
 - Minimum Android version: Android 8.0 (API 26)
 - Initial version: `0.1.0`
