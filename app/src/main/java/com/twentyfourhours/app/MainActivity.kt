@@ -449,6 +449,9 @@ private fun PlannerApp() {
                 dismissButton = {
                     TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = TextMuted) }
                 },
+                // Apply the same background to the dialog's outer surface, including
+                // the footer behind the Cancel and Done actions.
+                colors = DatePickerDefaults.colors(containerColor = Background),
             ) {
                 DatePicker(
                     state = datePickerState,
