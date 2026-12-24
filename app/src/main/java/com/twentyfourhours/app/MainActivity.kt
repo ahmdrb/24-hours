@@ -423,22 +423,59 @@ private fun PlannerApp() {
         val datePickerState = rememberDatePickerState(
             initialSelectedDateMillis = selectedDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         )
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    datePickerState.selectedDateMillis?.let { millis ->
-                        selectedDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
-                        editorOpen = false
-                    }
-                    showDatePicker = false
-                }) { Text("Done", color = Accent) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = TextMuted) }
-            },
+        // The date picker is shown outside the main content MaterialTheme, so give
+        // the dialog its own Soluna dark theme instead of Android's default light surface.
+        MaterialTheme(
+            colorScheme = darkColorScheme(
+                primary = Accent,
+                onPrimary = Color(0xFF17131F),
+                background = Background,
+                surface = SurfaceDark,
+                onSurface = TextPrimary,
+                secondary = TextMuted,
+            )
         ) {
-            DatePicker(state = datePickerState)
+            DatePickerDialog(
+                onDismissRequest = { showDatePicker = false },
+                confirmButton = {
+                    TextButton(onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            selectedDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                            editorOpen = false
+                        }
+                        showDatePicker = false
+                    }) { Text("Done", color = Accent) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = TextMuted) }
+                },
+                colors = DatePickerDialogDefaults.colors(containerColor = Background),
+            ) {
+                DatePicker(
+                    state = datePickerState,
+                    colors = DatePickerDefaults.colors(
+                        containerColor = Background,
+                        titleContentColor = TextPrimary,
+                        headlineContentColor = TextPrimary,
+                        weekdayContentColor = TextMuted,
+                        subheadContentColor = TextMuted,
+                        yearContentColor = TextPrimary,
+                        currentYearContentColor = Accent,
+                        selectedYearContentColor = Color(0xFF17131F),
+                        selectedYearContainerColor = Accent,
+                        dayContentColor = TextPrimary,
+                        disabledDayContentColor = TextMuted,
+                        selectedDayContentColor = Color(0xFF17131F),
+                        disabledSelectedDayContentColor = TextMuted,
+                        selectedDayContainerColor = Accent,
+                        todayContentColor = Accent,
+                        todayDateBorderColor = Accent,
+                        dayInSelectionRangeContainerColor = Raised,
+                        dayInSelectionRangeContentColor = TextPrimary,
+                        dividerColor = RingTrack,
+                    ),
+                )
+            }
         }
     }
 
