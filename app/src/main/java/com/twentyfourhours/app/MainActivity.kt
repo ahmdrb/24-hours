@@ -430,7 +430,7 @@ private fun PlannerApp() {
                 primary = Accent,
                 onPrimary = Color(0xFF17131F),
                 background = Background,
-                surface = SurfaceDark,
+                surface = Background,
                 onSurface = TextPrimary,
                 secondary = TextMuted,
             )
@@ -449,7 +449,6 @@ private fun PlannerApp() {
                 dismissButton = {
                     TextButton(onClick = { showDatePicker = false }) { Text("Cancel", color = TextMuted) }
                 },
-                colors = DatePickerDialogDefaults.colors(containerColor = Background),
             ) {
                 DatePicker(
                     state = datePickerState,
