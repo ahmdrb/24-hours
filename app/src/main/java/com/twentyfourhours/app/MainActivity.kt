@@ -88,20 +88,34 @@ private val RingTrack = Color(0xFF202124)
 
 // Rich jewel tones used consistently by the activity picker, cards, and clock ring.
 private val Palette = listOf(
-    Color(0xFF167B83), // Deep teal
-    Color(0xFF356FA8), // Ocean blue
-    Color(0xFF9B702F), // Antique amber
-    Color(0xFF694A9B), // Deep violet
-    Color(0xFFA64E68), // Muted rose
-    Color(0xFF43858A), // Muted cyan
-    Color(0xFF66717E), // Slate
-    Color(0xFFA17A2D), // Ochre
-    Color(0xFFAC6245), // Terracotta
-    Color(0xFF824A68), // Plum
-    Color(0xFF34785B), // Forest green
-    Color(0xFF25677D), // Deep cyan
-    Color(0xFF4B579A), // Indigo
-    Color(0xFF80654B), // Warm brown
+    Color(0xFFA92D2D), // Red
+    Color(0xFFA9502D), // Vermilion
+    Color(0xFFA9742D), // Orange
+    Color(0xFFA9972D), // Golden yellow
+    Color(0xFF97A92D), // Lime
+    Color(0xFF74A92D), // Leaf green
+    Color(0xFF50A92D), // Green
+    Color(0xFF2DA92D), // Spring green
+    Color(0xFF2DA950), // Jade
+    Color(0xFF2DA974), // Sea green
+    Color(0xFF2DA997), // Teal
+    Color(0xFF2D97A9), // Cyan
+    Color(0xFF2D74A9), // Ocean blue
+    Color(0xFF2D50A9), // Royal blue
+    Color(0xFF2D2DA9), // Indigo
+    Color(0xFF502DA9), // Violet
+    Color(0xFF742DA9), // Purple
+    Color(0xFF972DA9), // Orchid
+    Color(0xFFA92D97), // Magenta
+    Color(0xFFA92D74), // Berry
+    Color(0xFFA92D50), // Rose
+)
+
+private val PreviousPalette = listOf(
+    Color(0xFF167B83), Color(0xFF356FA8), Color(0xFF9B702F), Color(0xFF694A9B),
+    Color(0xFFA64E68), Color(0xFF43858A), Color(0xFF66717E), Color(0xFFA17A2D),
+    Color(0xFFAC6245), Color(0xFF824A68), Color(0xFF34785B), Color(0xFF25677D),
+    Color(0xFF4B579A), Color(0xFF80654B),
 )
 
 // Existing saved activities keep their original color values. Map those known palette
@@ -911,6 +925,7 @@ private fun ActivityEditor(
     onSaveRunning: ((String, String, List<String>, Long?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    var isLiveMode by remember(existing?.id, running?.id, initialStart) { mutableStateOf(false) }
     var title by remember(existing?.id, running?.id, initialStart) {
         mutableStateOf(running?.title ?: existing?.title.orEmpty())
     }
@@ -995,6 +1010,31 @@ private fun ActivityEditor(
                         unfocusedPlaceholderColor = TextMuted,
                     ),
                 )
+                if (existing == null && running == null && onStartTimer != null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("ACTIVITY TYPE", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                            Text(
+                                if (isLiveMode) "Live activity · runs until you stop it"
+                                else "Standard activity · fixed start and end",
+                                color = TextMuted,
+                                fontSize = 10.sp,
+                            )
+                        }
+                        Switch(
+                            checked = isLiveMode,
+                            onCheckedChange = { isLiveMode = it; error = null },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color(0xFF17131F),
+                                checkedTrackColor = Accent,
+                            ),
+                        )
+                    }
+                }
                 Text("TIME", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
                 if (running != null) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1004,6 +1044,15 @@ private fun ActivityEditor(
                             Modifier.weight(1f),
                         ) { }
                     }
+                } else if (isLiveMode) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("STARTS WHEN TIMER STARTS", color = Accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "The exact start time is captured when you press Start timer. No planned end time.",
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                        )
+                    }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                         TimeButton("START", timeLabel(start), Modifier.weight(1f)) { pickTime(true) }
@@ -1012,7 +1061,7 @@ private fun ActivityEditor(
                     }
                 }
 
-                if ((running == null && existing == null && onStartTimer != null) || running != null) {
+                if (((running == null && existing == null && onStartTimer != null && isLiveMode)) || running != null) {
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1053,9 +1102,9 @@ private fun ActivityEditor(
                     }
                 }
 
-                if (running == null && existing == null && onStartTimer != null) {
+                if (running == null && existing == null && onStartTimer != null && isLiveMode) {
                     Text(
-                        "START A TIMER TO RECORD THE REAL START TIME.",
+                        "LIVE ACTIVITIES HAVE NO END TIME UNLESS AUTOMATIC STOP IS ENABLED.",
                         color = TextMuted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
@@ -1114,47 +1163,19 @@ private fun ActivityEditor(
             }
         },
         confirmButton = {
-            if (running != null) {
-                Button(
-                    onClick = {
-                        val clean = title.trim()
-                        val stopAt = if (stopTimeEnabled) stopAtMillis else null
-                        when {
-                            clean.isEmpty() -> error = "Give this activity a name."
-                            stopTimeEnabled && (stopAt == null || stopAt <= System.currentTimeMillis()) ->
-                                error = "Choose a stop time in the future."
-                            stopAt != null && stopAt > running.startedAtMillis + 24L * 60L * 60L * 1000L ->
-                                error = "The automatic stop must be within 24 hours of its start."
-                            else -> onSaveRunning?.invoke(
-                                clean,
-                                colorHex(selectedColor),
-                                subactivities.map { it.trim() }.filter { it.isNotEmpty() },
-                                stopAt,
-                            )
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                ) {
-                    Text("Save changes", color = Color(0xFF17131F), fontWeight = FontWeight.SemiBold)
-                }
-            } else Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (existing == null && onStartTimer != null) {
-                    OutlinedButton(
+            when {
+                running != null -> {
+                    Button(
                         onClick = {
                             val clean = title.trim()
-                            if (clean.isEmpty()) {
-                                error = "Give this activity a name."
-                            } else {
-                                val stopAt = if (stopTimeEnabled) stopAtMillis else null
-                                if (stopTimeEnabled && (stopAt == null || stopAt <= System.currentTimeMillis())) {
+                            val stopAt = if (stopTimeEnabled) stopAtMillis else null
+                            when {
+                                clean.isEmpty() -> error = "Give this activity a name."
+                                stopTimeEnabled && (stopAt == null || stopAt <= System.currentTimeMillis()) ->
                                     error = "Choose a stop time in the future."
-                                } else if (stopAt != null && stopAt > System.currentTimeMillis() + 24L * 60L * 60L * 1000L) {
-                                    error = "The automatic stop must be within 24 hours."
-                                } else onStartTimer(
+                                stopAt != null && stopAt > System.currentTimeMillis() + 24L * 60L * 60L * 1000L ->
+                                    error = "Choose an automatic stop within the next 24 hours."
+                                else -> onSaveRunning?.invoke(
                                     clean,
                                     colorHex(selectedColor),
                                     subactivities.map { it.trim() }.filter { it.isNotEmpty() },
@@ -1162,38 +1183,64 @@ private fun ActivityEditor(
                                 )
                             }
                         },
-                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                    ) {
+                        Text("Save changes", color = Color(0xFF17131F), fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                existing == null && onStartTimer != null && isLiveMode -> {
+                    OutlinedButton(
+                        onClick = {
+                            val clean = title.trim()
+                            val stopAt = if (stopTimeEnabled) stopAtMillis else null
+                            when {
+                                clean.isEmpty() -> error = "Give this activity a name."
+                                stopTimeEnabled && (stopAt == null || stopAt <= System.currentTimeMillis()) ->
+                                    error = "Choose a stop time in the future."
+                                stopAt != null && stopAt > System.currentTimeMillis() + 24L * 60L * 60L * 1000L ->
+                                    error = "Choose an automatic stop within the next 24 hours."
+                                else -> onStartTimer(
+                                    clean,
+                                    colorHex(selectedColor),
+                                    subactivities.map { it.trim() }.filter { it.isNotEmpty() },
+                                    stopAt,
+                                )
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Accent),
                     ) {
-                        Text("Start timer", maxLines = 1)
+                        Text("Start timer")
                     }
                 }
-                Button(
-                    onClick = {
-                        val clean = title.trim()
-                        when {
-                            clean.isEmpty() -> error = "Give this activity a name."
-                            end <= start -> error = "The end time must be after the start time."
-                            end - start > 1440 -> error = "An activity can last up to 24 hours."
-                            allActivities.any { it.id != existing?.id && overlaps(start, end, it) } -> error = "That time overlaps another activity."
-                            else -> onSave(
-                                ActivityBlock(
-                                    existing?.id ?: System.currentTimeMillis(),
-                                    clean,
-                                    start,
-                                    end,
-                                    colorHex(selectedColor),
-                                    subactivities.map { it.trim() }.filter { it.isNotEmpty() },
+                else -> {
+                    Button(
+                        onClick = {
+                            val clean = title.trim()
+                            when {
+                                clean.isEmpty() -> error = "Give this activity a name."
+                                end <= start -> error = "The end time must be after the start time."
+                                end - start > 1440 -> error = "An activity can last up to 24 hours."
+                                allActivities.any { it.id != existing?.id && overlaps(start, end, it) } ->
+                                    error = "That time overlaps another activity."
+                                else -> onSave(
+                                    ActivityBlock(
+                                        existing?.id ?: System.currentTimeMillis(),
+                                        clean,
+                                        start,
+                                        end,
+                                        colorHex(selectedColor),
+                                        subactivities.map { it.trim() }.filter { it.isNotEmpty() },
+                                    )
                                 )
-                            )
-                        }
-                    },
-                    modifier = if (existing == null && onStartTimer != null) Modifier.weight(1f) else Modifier,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
-                ) {
-                    Text("Save", color = Color(0xFF17131F), fontWeight = FontWeight.SemiBold)
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                    ) {
+                        Text("Save", color = Color(0xFF17131F), fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         },
@@ -1489,8 +1536,13 @@ private fun duration(total: Int): String {
 private fun colorHex(color: Color): String = String.format(Locale.US, "#%06X", 0xFFFFFF and color.toArgb())
 private fun parseColor(value: String): Color = try {
     val parsed = Color(AndroidColor.parseColor(value))
-    val legacyIndex = LegacyPalette.indexOfFirst { it.toArgb() == parsed.toArgb() }
-    if (legacyIndex in Palette.indices) Palette[legacyIndex] else parsed
+    val currentIndex = PreviousPalette.indexOfFirst { it.toArgb() == parsed.toArgb() }
+    if (currentIndex in Palette.indices) {
+        Palette[currentIndex]
+    } else {
+        val legacyIndex = LegacyPalette.indexOfFirst { it.toArgb() == parsed.toArgb() }
+        if (legacyIndex in Palette.indices) Palette[legacyIndex] else parsed
+    }
 } catch (_: Exception) {
     Palette.first()
 }
