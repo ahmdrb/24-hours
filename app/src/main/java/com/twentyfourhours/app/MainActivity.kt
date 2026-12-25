@@ -111,22 +111,6 @@ private val Palette = listOf(
     Color(0xFFA92D50), // Rose
 )
 
-private val PreviousPalette = listOf(
-    Color(0xFF167B83), Color(0xFF356FA8), Color(0xFF9B702F), Color(0xFF694A9B),
-    Color(0xFFA64E68), Color(0xFF43858A), Color(0xFF66717E), Color(0xFFA17A2D),
-    Color(0xFFAC6245), Color(0xFF824A68), Color(0xFF34785B), Color(0xFF25677D),
-    Color(0xFF4B579A), Color(0xFF80654B),
-)
-
-// Existing saved activities keep their original color values. Map those known palette
-// colors to the corresponding new jewel tone so existing schedules inherit the redesign.
-private val LegacyPalette = listOf(
-    Color(0xFF83D6B1), Color(0xFF83B8F5), Color(0xFFF0BD78),
-    Color(0xFFC1A0F5), Color(0xFFF08D9A), Color(0xFF78C8D2), Color(0xFFAAB2BE),
-    Color(0xFFFFD166), Color(0xFFE89A74), Color(0xFFC06C84),
-    Color(0xFF6F9E8A), Color(0xFF558E9B), Color(0xFF7584BC), Color(0xFFA58D72),
-)
-
 private data class ActivityBlock(
     val id: Long,
     val title: String,
@@ -1536,12 +1520,27 @@ private fun duration(total: Int): String {
 private fun colorHex(color: Color): String = String.format(Locale.US, "#%06X", 0xFFFFFF and color.toArgb())
 private fun parseColor(value: String): Color = try {
     val parsed = Color(AndroidColor.parseColor(value))
-    val currentIndex = PreviousPalette.indexOfFirst { it.toArgb() == parsed.toArgb() }
-    if (currentIndex in Palette.indices) {
-        Palette[currentIndex]
-    } else {
-        val legacyIndex = LegacyPalette.indexOfFirst { it.toArgb() == parsed.toArgb() }
-        if (legacyIndex in Palette.indices) Palette[legacyIndex] else parsed
+    Palette.firstOrNull { it.toArgb() == parsed.toArgb() } ?: run {
+        val sourceHsv = FloatArray(3)
+        AndroidColor.colorToHSV(parsed.toArgb(), sourceHsv)
+        // Keep neutral legacy shades neutral; map older saturated swatches to the
+        // closest hue in the revised palette so saved activities remain editable.
+        if (sourceHsv[1] < 0.20f) {
+            parsed
+        } else {
+            val index = Palette.indices.minBy { candidateIndex ->
+                val candidateHsv = FloatArray(3)
+                AndroidColor.colorToHSV(Palette[candidateIndex].toArgb(), candidateHsv)
+                val rawHueDistance = kotlin.math.abs(sourceHsv[0] - candidateHsv[0])
+                val hueDistance = min(rawHueDistance, 360f - rawHueDistance) / 180f
+                val saturationDistance = sourceHsv[1] - candidateHsv[1]
+                val valueDistance = sourceHsv[2] - candidateHsv[2]
+                hueDistance * hueDistance +
+                    saturationDistance * saturationDistance * 0.12f +
+                    valueDistance * valueDistance * 0.08f
+            }
+            Palette[index]
+        }
     }
 } catch (_: Exception) {
     Palette.first()
