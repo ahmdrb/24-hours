@@ -172,7 +172,10 @@ private fun PlannerApp() {
     ) { requestExactAlarmAccessIfNeeded(context) }
 
     val runningPreview = runningActivity?.takeIf { it.startDate == selectedDate }?.let { active ->
-        val previewEnd = minuteOnDate(active.startDate, timerNowMillis)
+        // For a scheduled live activity, preview its scheduled end; otherwise the
+        // ring keeps following the current time while the list labels it "Ongoing".
+        val previewEnd = (active.scheduledStopAtMillis?.let { minuteOnDate(active.startDate, it) }
+            ?: minuteOnDate(active.startDate, timerNowMillis))
             .coerceIn(active.startMinute + 1, active.startMinute + 1440)
         ActivityBlock(
             active.id, active.title, active.startMinute, previewEnd, active.color, active.subactivities,
@@ -481,11 +484,14 @@ private fun PlannerApp() {
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         dayEntries.forEach { block ->
-                            val isRunning = runningActivity?.id == block.id
+                            val live = runningActivity?.takeIf { it.id == block.id }
                             ActivityRow(
                                 block = block,
-                                onClick = { if (isRunning) editRunningActivity() else editAt(block.start) },
-                                isRunning = isRunning,
+                                onClick = { if (live != null) editRunningActivity() else editAt(block.start) },
+                                isRunning = live != null,
+                                runningEndMinute = live?.scheduledStopAtMillis?.let {
+                                    minuteOnDate(live.startDate, it)
+                                },
                             )
                         }
                     }
@@ -659,8 +665,18 @@ private fun RunningActivityCard(
 }
 
 @Composable
-private fun ActivityRow(block: ActivityBlock, onClick: () -> Unit, isRunning: Boolean = false) {
+private fun ActivityRow(
+    block: ActivityBlock,
+    onClick: () -> Unit,
+    isRunning: Boolean = false,
+    runningEndMinute: Int? = null,
+) {
     val color = parseColor(block.color)
+    val timeRange = when {
+        isRunning && runningEndMinute == null -> "${timeLabel(block.start)} – Ongoing"
+        isRunning -> "${timeLabel(block.start)} – ${timeLabel(runningEndMinute!!)}"
+        else -> "${timeLabel(block.start)} – ${timeLabel(block.end)}"
+    }
     val foreground = readableTextColor(color)
     val badgeBackground = if (foreground == Color.White) {
         Color.White.copy(alpha = 0.16f)
@@ -686,7 +702,7 @@ private fun ActivityRow(block: ActivityBlock, onClick: () -> Unit, isRunning: Bo
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
-                "${timeLabel(block.start)} – ${timeLabel(block.end)}",
+                timeRange,
                 color = foreground.copy(alpha = 0.76f),
                 fontSize = 11.sp,
             )
