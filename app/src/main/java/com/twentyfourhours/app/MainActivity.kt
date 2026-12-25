@@ -1,11 +1,25 @@
 package com.twentyfourhours.app
 
 import android.app.TimePickerDialog
+import android.Manifest
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import android.os.Build
 import android.content.Context
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -116,6 +130,7 @@ private data class RunningActivity(
     val startMinute: Int,
     val color: String,
     val subactivities: List<String> = emptyList(),
+    val scheduledStopAtMillis: Long? = null,
 )
 
 class MainActivity : ComponentActivity() {
@@ -126,6 +141,12 @@ class MainActivity : ComponentActivity() {
         window.navigationBarColor = AndroidColor.rgb(13, 14, 17)
         window.decorView.systemUiVisibility = 0
         setContent { PlannerApp() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Reapply the saved deadline after the user returns from exact-alarm settings.
+        loadRunningActivity(this)?.let { scheduleAutomaticStop(this, it) }
     }
 }
 
@@ -147,6 +168,10 @@ private fun PlannerApp() {
     }
     var runningActivity by remember { mutableStateOf(loadRunningActivity(context)) }
     var timerNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var editingRunningActivity by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { requestExactAlarmAccessIfNeeded(context) }
 
     val runningPreview = runningActivity?.takeIf { it.startDate == selectedDate }?.let { active ->
         val previewEnd = minuteOnDate(active.startDate, timerNowMillis)
@@ -159,7 +184,15 @@ private fun PlannerApp() {
         .distinctBy { it.id }
         .sortedBy { it.start }
 
+    fun editRunningActivity() {
+        if (runningActivity == null) return
+        selected = null
+        editingRunningActivity = true
+        editorOpen = true
+    }
+
     fun editAt(minute: Int) {
+        editingRunningActivity = false
         val found = activities.firstOrNull { contains(it, minute) }
         selected = found
         if (found != null) {
@@ -173,6 +206,7 @@ private fun PlannerApp() {
     }
 
     fun addActivity() {
+        editingRunningActivity = false
         // For today's plan, default the manual editor to the current time.
         // The live timer captures the exact moment its Start timer button is pressed.
         val start = if (selectedDate == LocalDate.now()) {
@@ -192,7 +226,12 @@ private fun PlannerApp() {
         saveActivities(context, selectedDate, updated)
     }
 
-    fun startLiveActivity(title: String, color: String, subactivities: List<String>) {
+    fun startLiveActivity(
+        title: String,
+        color: String,
+        subactivities: List<String>,
+        scheduledStopAtMillis: Long?,
+    ) {
         if (runningActivity != null) return
         val startedAt = System.currentTimeMillis()
         val localStart = Instant.ofEpochMilli(startedAt).atZone(ZoneId.systemDefault())
@@ -204,36 +243,69 @@ private fun PlannerApp() {
             startMinute = localStart.hour * 60 + localStart.minute,
             color = color,
             subactivities = subactivities,
+            scheduledStopAtMillis = scheduledStopAtMillis,
         )
         saveRunningActivity(context, active)
+        scheduleAutomaticStop(context, active)
+        if (scheduledStopAtMillis != null) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                requestExactAlarmAccessIfNeeded(context)
+            }
+        }
         runningActivity = active
         timerNowMillis = startedAt
         editorOpen = false
+        editingRunningActivity = false
     }
 
-    fun endLiveActivity() {
+    fun updateRunningActivity(
+        title: String,
+        color: String,
+        subactivities: List<String>,
+        scheduledStopAtMillis: Long?,
+    ) {
         val active = runningActivity ?: return
-        val endedAtMillis = System.currentTimeMillis()
-        val endMinute = minuteOnDate(active.startDate, endedAtMillis)
-            .coerceIn(active.startMinute + 1, active.startMinute + 1440)
-        val completed = ActivityBlock(
-            id = active.id,
-            title = active.title,
-            start = active.startMinute,
-            end = endMinute,
-            color = active.color,
-            subactivities = active.subactivities,
+        val updated = active.copy(
+            title = title,
+            color = color,
+            subactivities = subactivities,
+            scheduledStopAtMillis = scheduledStopAtMillis,
         )
-        val updated = (loadActivities(context, active.startDate) + completed)
-            .distinctBy { it.id }
-            .sortedBy { it.start }
-        saveActivities(context, active.startDate, updated)
+        saveRunningActivity(context, updated)
+        scheduleAutomaticStop(context, updated)
+        if (scheduledStopAtMillis != null) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                requestExactAlarmAccessIfNeeded(context)
+            }
+        }
+        runningActivity = updated
+        editorOpen = false
+        editingRunningActivity = false
+    }
+
+    fun endLiveActivity(automatic: Boolean = false) {
+        val active = runningActivity ?: return
+        val finishedAt = if (automatic) {
+            active.scheduledStopAtMillis ?: System.currentTimeMillis()
+        } else {
+            System.currentTimeMillis()
+        }
+        completeRunningActivity(context, active, finishedAt, notify = automatic)
         if (selectedDate == active.startDate) {
             activities.clear()
-            activities.addAll(updated)
+            activities.addAll(loadActivities(context, active.startDate))
         }
-        saveRunningActivity(context, null)
         runningActivity = null
+        editorOpen = false
+        editingRunningActivity = false
     }
 
     val planned = dayEntries.sumOf { it.end - it.start }.coerceIn(0, 1440)
@@ -267,9 +339,15 @@ private fun PlannerApp() {
         }
     }
 
-    LaunchedEffect(runningActivity?.id) {
+    LaunchedEffect(runningActivity?.id, runningActivity?.scheduledStopAtMillis) {
         while (runningActivity != null) {
-            timerNowMillis = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            timerNowMillis = now
+            val deadline = runningActivity?.scheduledStopAtMillis
+            if (deadline != null && now >= deadline) {
+                endLiveActivity(automatic = true)
+                break
+            }
             delay(1_000L)
         }
     }
@@ -375,7 +453,8 @@ private fun PlannerApp() {
                     RunningActivityCard(
                         activity = runningActivity!!,
                         nowMillis = timerNowMillis,
-                        onStop = ::endLiveActivity,
+                        onClick = ::editRunningActivity,
+                        onStop = { endLiveActivity() },
                     )
                 }
 
@@ -407,7 +486,7 @@ private fun PlannerApp() {
                             val isRunning = runningActivity?.id == block.id
                             ActivityRow(
                                 block = block,
-                                onClick = { if (!isRunning) editAt(block.start) },
+                                onClick = { if (isRunning) editRunningActivity() else editAt(block.start) },
                                 isRunning = isRunning,
                             )
                         }
@@ -484,13 +563,20 @@ private fun PlannerApp() {
     if (editorOpen) {
         ActivityEditor(
             existing = selected,
+            running = if (editingRunningActivity) runningActivity else null,
             initialStart = suggestedStart,
             initialEnd = suggestedEnd,
             allActivities = dayEntries,
-            onStartTimer = if (isToday && runningActivity == null) {
-                { title, color, subs -> startLiveActivity(title, color, subs) }
+            onStartTimer = if (isToday && runningActivity == null && !editingRunningActivity) {
+                { title, color, subs, stopAt -> startLiveActivity(title, color, subs, stopAt) }
             } else null,
-            onDismiss = { editorOpen = false },
+            onSaveRunning = { title, color, subs, stopAt ->
+                updateRunningActivity(title, color, subs, stopAt)
+            },
+            onDismiss = {
+                editorOpen = false
+                editingRunningActivity = false
+            },
             onSave = { updated ->
                 val next = activities.toMutableList()
                 val index = next.indexOfFirst { it.id == updated.id }
@@ -518,6 +604,7 @@ private fun Metric(label: String, value: String, color: Color) {
 private fun RunningActivityCard(
     activity: RunningActivity,
     nowMillis: Long,
+    onClick: () -> Unit,
     onStop: () -> Unit,
 ) {
     val activityColor = parseColor(activity.color)
@@ -529,6 +616,7 @@ private fun RunningActivityCard(
             .clip(shape)
             .background(SurfaceDark)
             .border(1.dp, activityColor.copy(alpha = 0.72f), shape)
+            .clickable(onClick = onClick)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -551,6 +639,15 @@ private fun RunningActivityCard(
                 Text(elapsed, color = TextPrimary, fontSize = 21.sp, fontWeight = FontWeight.Medium)
                 Text("ELAPSED", color = TextMuted, fontSize = 9.sp, letterSpacing = 1.sp)
             }
+        }
+        activity.scheduledStopAtMillis?.let { stopAt ->
+            Text(
+                "AUTO STOP · ${stopTimeLabel(stopAt)}",
+                color = activityColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.5.sp,
+            )
         }
         Button(
             onClick = onStop,
@@ -802,19 +899,36 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.activityArc(
 
 @Composable
 private fun ActivityEditor(
-    existing: ActivityBlock?, initialStart: Int, initialEnd: Int, allActivities: List<ActivityBlock>,
+    existing: ActivityBlock?,
+    running: RunningActivity? = null,
+    initialStart: Int,
+    initialEnd: Int,
+    allActivities: List<ActivityBlock>,
     onDismiss: () -> Unit,
     onSave: (ActivityBlock) -> Unit,
     onDelete: (Long) -> Unit,
-    onStartTimer: ((String, String, List<String>) -> Unit)? = null,
+    onStartTimer: ((String, String, List<String>, Long?) -> Unit)? = null,
+    onSaveRunning: ((String, String, List<String>, Long?) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    var title by remember(existing?.id, initialStart) { mutableStateOf(existing?.title.orEmpty()) }
-    var start by remember(existing?.id, initialStart) { mutableIntStateOf(initialStart) }
+    var title by remember(existing?.id, running?.id, initialStart) {
+        mutableStateOf(running?.title ?: existing?.title.orEmpty())
+    }
+    var start by remember(existing?.id, running?.id, initialStart) {
+        mutableIntStateOf(running?.startMinute ?: initialStart)
+    }
     var end by remember(existing?.id, initialEnd) { mutableIntStateOf(initialEnd) }
-    var selectedColor by remember(existing?.id) { mutableStateOf(parseColor(existing?.color ?: colorHex(Palette.first()))) }
-    var subactivities by remember(existing?.id, initialStart) { mutableStateOf(existing?.subactivities ?: emptyList()) }
-    var editingSubactivityIndex by remember(existing?.id, initialStart) { mutableIntStateOf(-1) }
+    var selectedColor by remember(existing?.id, running?.id) {
+        mutableStateOf(parseColor(running?.color ?: existing?.color ?: colorHex(Palette.first())))
+    }
+    var subactivities by remember(existing?.id, running?.id, initialStart) {
+        mutableStateOf(running?.subactivities ?: existing?.subactivities ?: emptyList())
+    }
+    var stopTimeEnabled by remember(running?.id) {
+        mutableStateOf(running?.scheduledStopAtMillis != null)
+    }
+    var stopAtMillis by remember(running?.id) { mutableStateOf(running?.scheduledStopAtMillis) }
+    var editingSubactivityIndex by remember(existing?.id, running?.id, initialStart) { mutableIntStateOf(-1) }
     var error by remember { mutableStateOf<String?>(null) }
 
     fun pickTime(isStart: Boolean) {
@@ -830,9 +944,32 @@ private fun ActivityEditor(
         }, current / 60, current % 60, false).show()
     }
 
+    fun pickStopTime() {
+        val zone = ZoneId.systemDefault()
+        val now = Instant.ofEpochMilli(System.currentTimeMillis()).atZone(zone)
+        val initial = stopAtMillis?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() }
+            ?: now.plusHours(1).toLocalTime()
+        TimePickerDialog(context, { _, hour, minute ->
+            var chosen = now.toLocalDate().atTime(hour, minute)
+            if (!chosen.isAfter(now.toLocalDateTime())) chosen = chosen.plusDays(1)
+            stopAtMillis = chosen.atZone(zone).toInstant().toEpochMilli()
+            error = null
+        }, initial.hour, initial.minute, false).show()
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss, containerColor = Raised,
-        title = { Text(if (existing == null) "New activity" else "Edit activity", color = TextPrimary, fontWeight = FontWeight.SemiBold) },
+        title = {
+            Text(
+                when {
+                    running != null -> "Edit live activity"
+                    existing != null -> "Edit activity"
+                    else -> "New activity"
+                },
+                color = TextPrimary,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
         text = {
             Column(
                 Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()),
@@ -859,15 +996,66 @@ private fun ActivityEditor(
                     ),
                 )
                 Text("TIME", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TimeButton("START", timeLabel(start), Modifier.weight(1f)) { pickTime(true) }
-                    Text("—", color = TextMuted)
-                    TimeButton("END", timeLabel(end), Modifier.weight(1f)) { pickTime(false) }
+                if (running != null) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TimeButton(
+                            "STARTED",
+                            "${running.startDate.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))} · ${timeLabel(running.startMinute)}",
+                            Modifier.weight(1f),
+                        ) { }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TimeButton("START", timeLabel(start), Modifier.weight(1f)) { pickTime(true) }
+                        Text("—", color = TextMuted)
+                        TimeButton("END", timeLabel(end), Modifier.weight(1f)) { pickTime(false) }
+                    }
                 }
 
-                if (existing == null && onStartTimer != null) {
+                if ((running == null && existing == null && onStartTimer != null) || running != null) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("AUTOMATIC STOP", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                            Text("End and save this activity at a chosen time", color = TextMuted, fontSize = 10.sp)
+                        }
+                        Switch(
+                            checked = stopTimeEnabled,
+                            onCheckedChange = { enabled ->
+                                stopTimeEnabled = enabled
+                                if (enabled && stopAtMillis == null) {
+                                    stopAtMillis = System.currentTimeMillis() + 60L * 60L * 1000L
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color(0xFF17131F),
+                                checkedTrackColor = Accent,
+                            ),
+                        )
+                    }
+                    if (stopTimeEnabled) {
+                        TimeButton(
+                            "STOP AT",
+                            stopAtMillis?.let { stopTimeLabel(it) } ?: "Choose time",
+                            Modifier.fillMaxWidth(),
+                            onClick = ::pickStopTime,
+                        )
+                    }
+                    if (running == null) {
+                        Text(
+                            "You can still end the activity manually at any time.",
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                        )
+                    }
+                }
+
+                if (running == null && existing == null && onStartTimer != null) {
                     Text(
-                        "START A TIMER TO RECORD THE REAL START AND END TIMES.",
+                        "START A TIMER TO RECORD THE REAL START TIME.",
                         color = TextMuted,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
@@ -926,7 +1114,31 @@ private fun ActivityEditor(
             }
         },
         confirmButton = {
-            Row(
+            if (running != null) {
+                Button(
+                    onClick = {
+                        val clean = title.trim()
+                        val stopAt = if (stopTimeEnabled) stopAtMillis else null
+                        when {
+                            clean.isEmpty() -> error = "Give this activity a name."
+                            stopTimeEnabled && (stopAt == null || stopAt <= System.currentTimeMillis()) ->
+                                error = "Choose a stop time in the future."
+                            stopAt != null && stopAt > running.startedAtMillis + 24L * 60L * 60L * 1000L ->
+                                error = "The automatic stop must be within 24 hours of its start."
+                            else -> onSaveRunning?.invoke(
+                                clean,
+                                colorHex(selectedColor),
+                                subactivities.map { it.trim() }.filter { it.isNotEmpty() },
+                                stopAt,
+                            )
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                ) {
+                    Text("Save changes", color = Color(0xFF17131F), fontWeight = FontWeight.SemiBold)
+                }
+            } else Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -937,10 +1149,16 @@ private fun ActivityEditor(
                             if (clean.isEmpty()) {
                                 error = "Give this activity a name."
                             } else {
-                                onStartTimer(
+                                val stopAt = if (stopTimeEnabled) stopAtMillis else null
+                                if (stopTimeEnabled && (stopAt == null || stopAt <= System.currentTimeMillis())) {
+                                    error = "Choose a stop time in the future."
+                                } else if (stopAt != null && stopAt > System.currentTimeMillis() + 24L * 60L * 60L * 1000L) {
+                                    error = "The automatic stop must be within 24 hours."
+                                } else onStartTimer(
                                     clean,
                                     colorHex(selectedColor),
                                     subactivities.map { it.trim() }.filter { it.isNotEmpty() },
+                                    stopAt,
                                 )
                             }
                         },
@@ -1099,6 +1317,151 @@ private fun elapsedClock(startedAtMillis: Long, nowMillis: Long): String {
     return String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
 }
 
+private const val ACTION_AUTOMATIC_STOP = "com.twentyfourhours.app.AUTOMATIC_STOP"
+private const val EXTRA_RUNNING_ACTIVITY_ID = "running_activity_id"
+private const val NOTIFICATION_CHANNEL_ID = "activity_completion"
+private const val AUTOMATIC_STOP_REQUEST_CODE = 24124
+
+private fun stopTimeLabel(timestampMillis: Long): String {
+    val stop = Instant.ofEpochMilli(timestampMillis).atZone(ZoneId.systemDefault())
+    val today = LocalDate.now()
+    val dateLabel = when (stop.toLocalDate()) {
+        today -> "Today"
+        today.plusDays(1) -> "Tomorrow"
+        else -> stop.format(DateTimeFormatter.ofPattern("d MMM", Locale.getDefault()))
+    }
+    return "$dateLabel · ${stop.format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))}"
+}
+
+private fun automaticStopPendingIntent(context: Context, activityId: Long = -1L): PendingIntent {
+    val intent = Intent(context, AutomaticStopReceiver::class.java)
+        .setAction(ACTION_AUTOMATIC_STOP)
+        .putExtra(EXTRA_RUNNING_ACTIVITY_ID, activityId)
+    return PendingIntent.getBroadcast(
+        context,
+        AUTOMATIC_STOP_REQUEST_CODE,
+        intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+}
+
+private fun scheduleAutomaticStop(context: Context, activity: RunningActivity) {
+    val deadline = activity.scheduledStopAtMillis ?: run {
+        cancelAutomaticStop(context)
+        return
+    }
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val pendingIntent = automaticStopPendingIntent(context, activity.id)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {
+        alarmManager.setExactAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            deadline,
+            pendingIntent,
+        )
+    } else {
+        // Fall back to an idle-capable inexact alarm until exact-alarm access is granted.
+        alarmManager.setAndAllowWhileIdle(
+            AlarmManager.RTC_WAKEUP,
+            deadline,
+            pendingIntent,
+        )
+    }
+}
+
+private fun cancelAutomaticStop(context: Context) {
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    val pendingIntent = automaticStopPendingIntent(context)
+    alarmManager.cancel(pendingIntent)
+    pendingIntent.cancel()
+}
+
+private fun requestExactAlarmAccessIfNeeded(context: Context) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+    val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+    if (alarmManager.canScheduleExactAlarms()) return
+    try {
+        context.startActivity(
+            Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)
+                .setData(Uri.parse("package:${context.packageName}"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+    } catch (_: Exception) {
+        // The inexact alarm remains scheduled as a fallback.
+    }
+}
+
+private fun showActivityFinishedNotification(context: Context, activity: RunningActivity) {
+    if (Build.VERSION.SDK_INT >= 33 &&
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+    ) return
+    val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        manager.createNotificationChannel(
+            NotificationChannel(
+                NOTIFICATION_CHANNEL_ID,
+                "Activity timers",
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Alerts when a timed live activity reaches its stop time."
+            }
+        )
+    }
+    val notification = Notification.Builder(context, NOTIFICATION_CHANNEL_ID)
+        .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+        .setContentTitle("Activity finished")
+        .setContentText("${activity.title} has ended and been saved.")
+        .setAutoCancel(true)
+        .build()
+    manager.notify((activity.id % Int.MAX_VALUE).toInt(), notification)
+}
+
+private fun completeRunningActivity(
+    context: Context,
+    activity: RunningActivity,
+    finishedAtMillis: Long,
+    notify: Boolean,
+) {
+    val endMinute = minuteOnDate(activity.startDate, finishedAtMillis)
+        .coerceIn(activity.startMinute + 1, activity.startMinute + 1440)
+    val completed = ActivityBlock(
+        id = activity.id,
+        title = activity.title,
+        start = activity.startMinute,
+        end = endMinute,
+        color = activity.color,
+        subactivities = activity.subactivities,
+    )
+    val updated = (loadActivities(context, activity.startDate) + completed)
+        .distinctBy { it.id }
+        .sortedBy { it.start }
+    saveActivities(context, activity.startDate, updated)
+    saveRunningActivity(context, null)
+    cancelAutomaticStop(context)
+    if (notify) showActivityFinishedNotification(context, activity)
+}
+
+class AutomaticStopReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        val active = loadRunningActivity(context) ?: return
+        val expectedId = intent?.getLongExtra(EXTRA_RUNNING_ACTIVITY_ID, -1L) ?: -1L
+        if (active.id != expectedId) return
+        val deadline = active.scheduledStopAtMillis ?: return
+        if (deadline > System.currentTimeMillis()) {
+            scheduleAutomaticStop(context, active)
+            return
+        }
+        completeRunningActivity(context, active, deadline, notify = true)
+    }
+}
+
+class RescheduleAutomaticStopReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action == Intent.ACTION_BOOT_COMPLETED) {
+            loadRunningActivity(context)?.let { scheduleAutomaticStop(context, it) }
+        }
+    }
+}
+
 private fun nextFreeMinute(items: List<ActivityBlock>): Int {
     // For an unassigned new activity, begin with midnight and find the first free hour.
     for (offset in 0 until 24) {
@@ -1154,6 +1517,7 @@ private fun loadRunningActivity(context: Context): RunningActivity? {
             startMinute = item.optInt("startMinute", -1),
             color = item.optString("color", colorHex(Palette.first())),
             subactivities = subs,
+            scheduledStopAtMillis = item.optLong("scheduledStopAtMillis", -1L).takeIf { it > 0L },
         ).takeIf {
             it.title.isNotBlank() &&
                 it.startedAtMillis > 0L &&
@@ -1181,6 +1545,7 @@ private fun saveRunningActivity(context: Context, activity: RunningActivity?) {
         .put("startMinute", activity.startMinute)
         .put("color", activity.color)
         .put("subactivities", subJson)
+        .put("scheduledStopAtMillis", activity.scheduledStopAtMillis ?: -1L)
 
     preferences.edit().putString("running_activity", json.toString()).apply()
 }
